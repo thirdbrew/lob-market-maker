@@ -83,6 +83,97 @@ def test_round_trip_captures_the_spread_and_nothing_more():
     assert mm.cash == pytest.approx(2 * (ask_px - bid_px))
 
 
+class _FixedQuotes(NaiveMM):
+    """Quotes exactly what it is told, so a test can force a crossing quote."""
+
+    def __init__(self, book, bid, ask, **kw):
+        super().__init__(book, **kw)
+        self._q = (bid, ask)
+
+    def quotes(self, t, horizon):
+        return self._q
+
+
+def test_a_crossing_quote_books_its_taker_fill():
+    """REGRESSION. A quote that crosses the book trades IMMEDIATELY, inside
+    `book.limit`, and the only record of that trade is its return value.
+
+    The first version discarded it: `_collect_fills` only diffs orders that
+    rested, and a quote that fully crosses never rests. Inventory and cash
+    stayed flat while the book had traded. A-S at gamma=3 took 4,303 units this
+    way over 6,000 steps, and its skew was steering on an inventory of +4 when
+    the book said +631.
+    """
+    b = Book()
+    b.limit(Side.BID, 90, 5, owner=1)
+    b.limit(Side.ASK, 101, 3, owner=1)     # our bid at 102 crosses this
+    mm = _FixedQuotes(b, bid=102, ask=110, size=5)
+    mm.step(0, 100)
+
+    assert mm.inventory == 3, "a crossing bid that took 3 must be long 3"
+    assert mm.cash == -303, "cash moves at the TRADED price (101), not our limit (102)"
+    assert mm.fills == [(0, Side.BID, 101, 3)]
+    assert b.depth(Side.BID, 102) == 2, "the untraded remainder rests"
+
+    b.market(Side.ASK, 2, owner=2)         # someone sells into the remainder
+    mm._collect_fills()
+    assert mm.inventory == 5, "the rested remainder is 2, not the original 5"
+    assert mm.cash == -303 - 2 * 102
+    assert mm.taker_volume == 3, "only the crossing part was taken"
+
+
+class _TapeBook(Book):
+    """The book's own record of every trade the market maker was party to.
+
+    Built from the trades the matching engine emits, not from anything the
+    agent computes, so the agent's ledger is checked against the exchange.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.mm_signed: list[tuple[int, int, bool]] = []   # signed qty, px, taker?
+
+    def _match(self, taker):
+        trades = super()._match(taker)
+        for tr in trades:
+            maker = self._orders[tr.resting_id]
+            for o, is_taker in ((taker, True), (maker, False)):
+                if o.owner == MM_OWNER:
+                    s = tr.qty if o.side is Side.BID else -tr.qty
+                    self.mm_signed.append((s, tr.price, is_taker))
+        return trades
+
+
+def test_the_ledger_reconciles_to_the_book():
+    """Whatever the agent books must equal what the book says it traded.
+
+    The accounting tests above check fills one path at a time, and every one of
+    them passed while a whole path -- the agent's own crossing quotes -- went
+    unbooked. This checks the class instead: over a real run, inventory and
+    cash must match the book's trade record exactly. A-S at gamma=3 is used
+    because it crosses the book constantly; the guard below keeps a quiet run
+    from passing vacuously.
+    """
+    b = _TapeBook()
+    fv = FairValue(sigma_ticks=1.0)
+    f = Flow(b, fv, FlowParams(seed=11))
+    for _ in range(400):
+        f.step()
+    mm = AvellanedaStoikov(b, gamma=3.0, k=0.63)
+    for t in range(2000):
+        mm.step(t, 2000)
+        f.step()
+    mm._collect_fills()
+
+    taken = sum(abs(s) for s, _, is_taker in b.mm_signed if is_taker)
+    made = sum(abs(s) for s, _, is_taker in b.mm_signed if not is_taker)
+    assert taken > 0 and made > 0, "the run must exercise both fill paths"
+
+    assert mm.inventory == sum(s for s, _, _ in b.mm_signed)
+    assert mm.cash == -sum(s * px for s, px, _ in b.mm_signed)
+    assert mm.taker_volume == taken
+
+
 # ----------------------------------------------------------- the closed form
 
 def test_long_inventory_skews_quotes_down():

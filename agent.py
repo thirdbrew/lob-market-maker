@@ -35,11 +35,22 @@ TWO AGENTS, ONE INTERFACE, SO THE COMPARISON IS LIKE FOR LIKE:
               terminal behaviour is the easiest way to check the implementation
               is really the closed form and not a spread rule wearing its name.
 
-FILL ACCOUNTING. A market maker is a MAKER: its fills arrive when somebody else's
-order crosses into its resting quote, so they cannot be read off the return value
-of its own submissions. `_collect_fills` diffs each resting order's remaining
-quantity against what it was when posted. Cash and inventory move at the RESTING
-price, never the mid -- getting that wrong silently books the spread twice.
+FILL ACCOUNTING. Fills arrive by two paths, and both have to be booked.
+
+  MAKER fills arrive when somebody else's order crosses into a resting quote.
+  `_collect_fills` diffs each resting order's remaining quantity against what it
+  was when posted, and books the difference at the RESTING price.
+
+  TAKER fills happen when a quote crosses the book as it is submitted. It trades
+  inside `book.limit` and may never rest at all, so the trades that call returns
+  are the only record, and they are booked at the TRADED price.
+
+The first version booked only the maker path, on the belief that a market maker's
+fills could not be read off its own submissions. A-S at gamma=3 crosses the book
+constantly, and its skew steered on an inventory of +4 while the book said +631.
+`test_the_ledger_reconciles_to_the_book` now holds the ledger to the book's own
+trade record. Cash and inventory never move at the mid -- getting that wrong
+silently books the spread twice.
 """
 
 from __future__ import annotations
@@ -64,6 +75,7 @@ class MarketMaker:
         self.cash = 0.0
         self.resting: dict[int, tuple[Side, int, int]] = {}   # oid -> side, px, rem
         self.fills: list[tuple[int, Side, int, int]] = []     # step, side, px, qty
+        self.taker_volume = 0                                 # units our quotes took
         self._mids: deque = deque(maxlen=vol_window)
         self.step_idx = 0
 
@@ -114,6 +126,12 @@ class MarketMaker:
         return min(max(math.sqrt(var), self.SIGMA_FLOOR), self.SIGMA_CAP)
 
     # ----------------------------------------------------------------- lifecycle
+    def _book_fill(self, side: Side, px: int, qty: int) -> None:
+        signed = qty if side is Side.BID else -qty
+        self.inventory += signed
+        self.cash -= signed * px                  # buy pays cash, sell receives
+        self.fills.append((self.step_idx, side, px, qty))
+
     def _collect_fills(self) -> None:
         """Diff resting quantity to find what was taken from us since last step."""
         for oid, (side, px, rem_at_post) in list(self.resting.items()):
@@ -122,10 +140,7 @@ class MarketMaker:
                 continue
             filled = rem_at_post - order.remaining
             if filled > 0:
-                signed = filled if side is Side.BID else -filled
-                self.inventory += signed
-                self.cash -= signed * px          # buy pays cash, sell receives
-                self.fills.append((self.step_idx, side, px, filled))
+                self._book_fill(side, px, filled)
                 self.resting[oid] = (side, px, order.remaining)
 
     def resting_price(self, side: Side) -> int | None:
@@ -160,7 +175,10 @@ class MarketMaker:
         if bid >= ask:                 # never quote a crossed pair of our own
             return
         for side, price in ((Side.BID, bid), (Side.ASK, ask)):
-            oid, _ = self.book.limit(side, price, self.size, owner=self.owner)
+            oid, trades = self.book.limit(side, price, self.size, owner=self.owner)
+            for tr in trades:                  # our quote crossed: we TOOK these
+                self._book_fill(side, tr.price, tr.qty)
+                self.taker_volume += tr.qty
             order = self.book._orders[oid]
             if order.is_open:
                 self.resting[oid] = (side, price, order.remaining)
