@@ -2,49 +2,29 @@
 
 [![tests](https://github.com/thirdbrew/lob-market-maker/actions/workflows/tests.yml/badge.svg)](https://github.com/thirdbrew/lob-market-maker/actions/workflows/tests.yml)
 
-A price-time-priority matching engine, a synthetic market with informed traders in
-it, and two market makers (one naive, one the Avellaneda–Stoikov closed form)
-compared on a risk/return frontier rather than head-to-head.
+A price-time-priority matching engine. A synthetic market with informed traders. Two market makers (naive, Avellaneda-Stoikov closed form). Compared on a risk/return frontier, rather than head-to-head.
 
 ---
 
 ## The finding
 
-**The naive fixed spread dominates Avellaneda–Stoikov at all 7 of A-S's risk
-levels.**
+**The naive fixed spread dominates Avellaneda-Stoikov on all 7 of A-S's risk levels.**
 
 ![Risk/return frontier](reports/fig2_frontier.png)
 
-That is not a bug in the implementation. γ does what the model says it should.
-In the controlled setup in `test_agent.py`, inventory standard deviation falls from
-**63.6 at γ=0.0001 to 7.1 at γ=3**. Across the seven risk levels on the frontier it
-falls from 27.8 to 7.0, with one uptick at γ=0.3. The closed form is implemented
-and it works.
+It is not a bug in the code. γ works as expected by the model. On the controlled setup in `test_agent.py`, standard deviation of inventory decreases from **63.6 at γ=0.0001 to 7.1 at γ=3**. On the 7 risk levels on the frontier, standard deviation of inventory decreases from 27.8 to 7.0, with a single bump at γ=0.3. The closed form is implemented and it works.
 
-It loses anyway, and the P&L decomposition says why in one line: **adverse
-selection.**
+But it still loses. And the P&L decomposition tells us why in a single line. **Adverse selection.**
 
 ![Adverse selection](reports/fig3_adverse_selection.png)
 
-Quoting at half-spread 6–12, the naive maker trades ~40 times instead of ~400 and
-its adverse selection turns **positive** (+112, +79, +99): it is never picked
-off, because it is never at the touch when an informed trader arrives. A-S cannot
-go there: its spread is pinned by the closed form at ~3.2 ticks, and the inventory
-skew keeps dragging it back toward the mid.
+The naive maker, quoting 6-12 half-spread, executes ~40 times (rather than ~400). Its adverse selection becomes **positive** (+112, +79, +99). It is never picked off, because it is never at the touch when an informed trader arrives. A-S can't do that. Its spread is pinned by the closed form to ~3.2 ticks. And the inventory skew keeps pulling it back toward the mid.
 
-**Avellaneda–Stoikov's derivation contains no informed traders.** Arrival
-intensity depends on distance from the mid and nothing else; there is no
-information asymmetry anywhere in the model. So this is not a refutation of the
-paper. It is a demonstration that a spread optimised for inventory risk is not
-robust to a cost the optimisation never priced. In a market with 35% informed
-flow, the winning move is to barely quote, and no amount of tuning γ gets you
-there.
+**Avellaneda-Stoikov's derivation doesn't have any informed traders.** Arrival intensity is a function of distance to the mid, and nothing else. There is no information asymmetry anywhere in the model. This is not a refutation of the paper. This is a demonstration that a spread optimized for inventory risk is not robust to a cost that wasn't priced in the optimization. In a market with 35% informed flow, the winning move is to barely quote. No amount of tuning of γ can get you there.
 
 ## Calibrating k, which most implementations guess
 
-The A-S spread carries a term `(2/γ)·ln(1 + γ/k)`, where `k` is the decay rate of
-fill intensity in distance from the mid. The model *assumes* `λ(δ) = A·e^(−kδ)`.
-That is measurable here, so it is measured.
+The A-S spread includes a term `(2/γ)·ln(1 + γ/k)`. `k` is the decay rate of fill intensity with distance to mid. The model *assumes* `λ(δ) = A·e^(−kδ)`. This is measurable here, so it is measured.
 
 ![Calibration](reports/fig1_calibration.png)
 
@@ -53,17 +33,11 @@ fitted  λ(d) = 0.720 · exp(-0.630 · d)
 k = 0.630     R² = 0.938     (guessed at 1.5)
 ```
 
-Two things fall out. The exponential-arrival assumption **holds** on this flow
-(R²=0.938), so the closed form is being applied inside its own model. And the
-guess was wrong by 2.4×, which had put the A-S spread at less than half its
-calibrated width: the earlier "A-S loses" runs were partly measuring a bad
-constant, which is why the frontier was worth building.
+Two things come out of this. The exponential arrival assumption **holds** on this flow (R²=0.938). So the closed form is being used within its own model. And the guess was wrong by 2.4×. This had the A-S spread less than half its calibrated width. The earlier "A-S loses" runs were partly measuring a bad constant. So the frontier was worth building.
 
 ## The decomposition, which is the point of the project
 
-Most public LOB projects plot a P&L curve and stop. That number cannot distinguish
-a maker that got paid for liquidity from one that got lucky on a drifting
-position. This splits it into three terms that sum **exactly** to the total:
+Most public LOB projects plot a P&L curve and leave it at that. It is not possible to tell from this number whether a maker was paid for liquidity, or got lucky with a drifting position. This splits it into three terms that sum to **exactly** the total:
 
 ```
 total = Σ sᵢ(mᵢ − pᵢ)      spread capture      paid to provide liquidity
@@ -72,8 +46,7 @@ total = Σ sᵢ(mᵢ − pᵢ)      spread capture      paid to provide liquidit
       + Σ sᵢ(V  − vᵢ)      inventory           mark-to-market on what you carried
 ```
 
-It telescopes, so the identity is testable rather than asserted, and two tests do
-exactly that.
+It telescopes, so it is possible to test the identity rather than assert it. Two tests do exactly that.
 
 It earned its place on the first run:
 
@@ -84,54 +57,27 @@ naive, half-spread 2      total +2,549
   inventory               +4,872
 ```
 
-A P&L curve calls that a profitable market maker. **It was not paid for
-liquidity. It got lucky on a drifting position.**
+A P&L curve would call that a profitable market maker. **It wasn't paid for liquidity. It was lucky on a drifting position.**
 
-The measurement horizon is a choice and is shown rather than hidden: across
-h=10…160 the total stays fixed at 2,549 while the adverse/inventory boundary moves
-from −4,580/+5,479 to −2,490/+3,388.
+The choice of measurement horizon is shown, not hidden. Across h=10…160, total is fixed at 2,549. Adverse/inventory boundary moves from −4,580/+5,479 to −2,490/+3,388.
 
 ## What this does not prove
 
-**The order flow and both agents were written by the same person.** Any P&L here
-is a property of those assumptions, not evidence of an edge in any real market.
-The simulator is not calibrated to any instrument: arrival rates, the depth
-profile and the informed fraction were chosen to produce a book that behaves
-plausibly.
+**The order flow and both agents were written by the same person.** Any P&L here is a property of those assumptions, not evidence of an edge in any real market. The simulator is not calibrated to any instrument. Arrival rates, depth profile, informed fraction were selected to give a book that behaves plausibly.
 
-What it legitimately shows is the *shape* of the tradeoff, and where a result
-comes from.
+What it legitimately shows is the *shape* of the tradeoff. And where a result comes from.
 
 ## Five modules, four bugs found by mutation testing
 
-Four of the five modules had a defect that the test suite passed cleanly over until a
-mutant exposed it. None was found by reading the code.
+Four of the five modules had a defect, which the test suite cleanly passed over. Until a mutant revealed it. Not found by reading the code.
 
-1. **`book.py`: a self-match guard on the wrong entity.** It compared *order
-   ids*, which is dead code: a taker gets a fresh id and matches before it rests.
-   The real case is participant-level. *Then the first fix was also wrong*: pure
-   skip policy left the book **crossed**, so it is now skip-then-cancel-newest, as
-   CME does.
-2. **`flow.py`: an owner collision silenced all uninformed flow.** Noise makers
-   and uninformed takers shared an owner id, so self-trade prevention refused
-   **every** uninformed market order: 0 fills over 6,000 steps, while every other
-   statistic looked healthy.
-3. **`agent.py`: two volatility estimators that silently disabled inventory
-   control.** Sample standard deviation *overflowed a float* (squaring a 120-tick
-   liquidity gap is not measuring volatility). Then MAD, the textbook robust fix,
-   was **degenerate**: the mid is unchanged 2 steps in 3, so median=0, MAD=0, and
-   σ pinned to its floor on 49 of 49 samples. Winsorised now.
-4. **`evaluate.py`: adverse selection measured against the wrong series.**
-   Swapping the latent value for the observed mid survived every test, because the
-   identity telescopes either way. Against the mid you measure "did the market move
-   against me"; against the latent value, "was my counterparty informed".
-5. **`frontier.py`: caught clean**, 6/6 mutants, including three on the dominance
-   rule the headline conclusion rests on.
+1. **`book.py`: self-match guard on the wrong entity.** It compared *order ids*. This is dead code. Taker gets a fresh id and matches before it rests. The real case is participant-level. *Then the first fix was also wrong*. Pure skip policy left the book **crossed**. So it's now skip-then-cancel-newest, like CME.
+2. **`flow.py`: owner collision. It silenced all uninformed flow.** Noise makers and uninformed takers had the same owner id. So self-trade prevention didn't allow any uninformed market orders. 0 fills on 6,000 steps. All other statistics looked healthy.
+3. **`agent.py`: two volatility estimators. They silently disabled inventory control.** Sample standard deviation *overflowed a float* (squaring a 120-tick liquidity gap is not measuring volatility). Then MAD, the textbook robust fix, was **degenerate**. Mid is unchanged 2 steps in 3. So median=0, MAD=0. σ is pinned to its floor on 49 of 49 samples. Winsorised now.
+4. **`evaluate.py`: adverse selection measured against the wrong series.** Swapped latent value for observed mid. This survived all tests. Because the identity telescopes either way. You measure "did the market move against me" against the mid. You measure "was my counterparty informed" against the latent value.
+5. **`frontier.py`: caught clean**. 6/6 mutants. Three of them on the dominance rule that the headline conclusion depends on.
 
-And the market itself was degenerate before it worked: noise makers posted purely
-around the observed mid, so **no participant had any opinion about value**. It ran
-away past 200 ticks in all eight depth/churn configurations tried. Makers now hold
-a *noisy view* of value, the standard noisy-rational-expectations setup.
+And the market itself was degenerate before it worked. Noise makers were just posting around the observed mid. So **no participant had any opinion about value**. It ran away, past 200 ticks, on all 8 depth/churn configurations I tried. Makers now have a *noisy view* of value. Standard noisy-rational-expectations setup.
 
 ## Layout
 
@@ -146,9 +92,7 @@ plot_frontier.py   the three figures
 test_*.py          56 tests
 ```
 
-**Engine throughput** (CPython 3.12, single core, 200k events): resting 528K/s,
-crossing 441K/s, **mixed 236K/s**: 70% limit / 20% cancel / 10% market around a
-drifting mid, the closest of the three to real flow.
+**Engine throughput** (CPython 3.12, single core, 200k events). Resting 528K/s, Crossing 441K/s, **Mixed 236K/s**: 70% limit / 20% cancel / 10% market around a drifting mid. Closest of the three to real flow.
 
 ## Running it
 
