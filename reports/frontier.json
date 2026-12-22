@@ -75,32 +75,32 @@
     {
       "label": "A-S",
       "param": 0.3,
-      "inv_sd": 20.61367052444404,
-      "pnl": -3374.5,
-      "spread": 1508.75,
-      "adverse": -4237.5,
-      "inventory": -645.75,
-      "fills": 483.75
+      "inv_sd": 20.402791592680398,
+      "pnl": -3049.75,
+      "spread": 1565.875,
+      "adverse": -4602.125,
+      "inventory": -13.5,
+      "fills": 497
     },
     {
       "label": "A-S",
       "param": 1.0,
-      "inv_sd": 11.831053440545919,
-      "pnl": -5816.5,
-      "spread": -102.375,
-      "adverse": -5604.125,
-      "inventory": -110.0,
-      "fills": 566.75
+      "inv_sd": 14.625322477887575,
+      "pnl": -4245.75,
+      "spread": 1001.75,
+      "adverse": -3921.5,
+      "inventory": -1326.0,
+      "fills": 619.5
     },
     {
       "label": "A-S",
       "param": 3.0,
-      "inv_sd": 6.9824044848865565,
-      "pnl": -19108.5,
-      "spread": -2549.625,
-      "adverse": -16620.625,
-      "inventory": 61.75,
-      "fills": 433.5
+      "inv_sd": 6.7206695825796565,
+      "pnl": -5936.0,
+      "spread": -156.375,
+      "adverse": -5487.375,
+      "inventory": -292.25,
+      "fills": 1181
     },
     {
       "label": "naive",

@@ -100,7 +100,8 @@ def fig_frontier(points):
             dy = base_dy if i % 2 == 0 else base_dy + (13 if base_dy > 0 else -13)
             ax.annotate(f"{p['param']:g}", (p["inv_sd"], p["pnl"]),
                         textcoords="offset points", xytext=(0, dy),
-                        ha="center", fontsize=7.5, color=colour)
+                        ha="center", fontsize=7.5, color=colour, zorder=4,
+                        bbox=dict(facecolor=SURFACE, edgecolor="none", pad=0.6))
 
     _style(ax, "The naive fixed spread dominates the closed form",
            "Inventory risk  (sd of position)", "P&L over 6,000 steps")
