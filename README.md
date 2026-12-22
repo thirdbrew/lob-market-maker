@@ -12,7 +12,7 @@ A price-time-priority matching engine. A synthetic market with informed traders.
 
 ![Risk/return frontier](reports/fig2_frontier.png)
 
-It is not a bug in the code. γ works as expected by the model. On the controlled setup in `test_agent.py`, standard deviation of inventory decreases from **63.6 at γ=0.0001 to 7.1 at γ=3**. On the 7 risk levels on the frontier, standard deviation of inventory decreases from 27.8 to 7.0, with a single bump at γ=0.3. The closed form is implemented and it works.
+It is not a bug in the code. γ works as expected by the model. On the controlled setup in `test_agent.py`, standard deviation of inventory decreases from **49.4 at γ=0.001 to 10.5 at γ=3**. On the 7 risk levels on the frontier, standard deviation of inventory decreases from 27.8 to 6.7, with a single bump at γ=0.3. The closed form is implemented and it works.
 
 But it still loses. And the P&L decomposition tells us why in a single line. **Adverse selection.**
 
@@ -89,7 +89,7 @@ evaluate.py        the three-way P&L decomposition
 frontier.py        k calibration + the risk/return sweep
 bench_book.py      throughput
 plot_frontier.py   the three figures
-test_*.py          56 tests
+test_*.py          58 tests
 ```
 
 **Engine throughput** (CPython 3.12, single core, 200k events). Resting 528K/s, Crossing 441K/s, **Mixed 236K/s**: 70% limit / 20% cancel / 10% market around a drifting mid. Closest of the three to real flow.
@@ -98,7 +98,7 @@ test_*.py          56 tests
 
 ```bash
 pip install -r requirements.txt
-python -m pytest -q          # 56 tests
+python -m pytest -q          # 58 tests
 python bench_book.py         # throughput
 python evaluate.py           # the decomposition + horizon sensitivity
 python frontier.py           # calibrate k, sweep both families  (~4 min)

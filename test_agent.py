@@ -5,7 +5,7 @@ THE TEST THAT MATTERS is `test_gamma_controls_inventory_variance`. Avellaneda-
 Stoikov predicts that raising risk aversion tightens inventory control, and that
 is a *falsifiable* statement about this implementation. If inventory variance
 does not fall as gamma rises, what is in `agent.py` is a spread rule wearing the
-model's name. Measured here: 63.6 at gamma=1e-4 down to 7.1 at gamma=3.
+model's name. Measured here: 49.4 at gamma=0.001 down to 10.5 at gamma=3.
 
 Everything else is accounting and sign conventions -- unglamorous, and the place
 where a market-making P&L quietly books the spread twice.
