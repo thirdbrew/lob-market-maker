@@ -14,13 +14,17 @@ zero by design.
 
 So a fraction of market orders here are INFORMED: they arrive because the quote
 is stale relative to the latent fair value, and they take the side that is
-mispriced. That is the whole mechanism of adverse selection -- the fills a maker
-regrets are exactly the ones it got because its price was wrong -- and it has to
-be in the flow before it can be measured.
+mispriced. The fills a maker regrets are exactly the ones it got because its
+price was wrong, and that has to be in the flow before it can be measured.
+
+They are not the only ones who know something. The noise makers hold a noisy view
+of fair value (see `_reference`), so a new quote of theirs that crosses an old
+one is informed too. Take the informed orders out, and a maker that quotes near
+the touch is still picked off, by them.
 
 WHAT IS LATENT AND WHAT IS OBSERVED. `FairValue` is the true price. The agent
 never sees it. It sees the book, and the book only tracks fair value because
-informed traders drag it there. Handing the agent `v` directly would remove the
+informed traders and the makers' own views drag it there. Handing the agent `v` directly would remove the
 problem the agent exists to solve.
 
 THE FLOW IS NOT CALIBRATED TO ANY REAL MARKET. Arrival rates, the depth profile
@@ -50,10 +54,24 @@ INFORMED_OWNER = 3       # market orders that fire only on a stale quote
 
 @dataclass(slots=True)
 class FairValue:
-    """Latent value as an integer-tick random walk. Never shown to an agent."""
+    """Latent value as an integer-tick random walk. Never shown to an agent.
+
+    THE SEED HAS NO DEFAULT, because the default was a bug. The generator used to
+    fall back to `random.Random(0)`, nobody passed another, and every seed in the
+    project ran on the same price path. The runs still differed, because the order
+    flow did, so nothing looked wrong.
+
+    The seed is salted as well. `Flow` is built from the same number, and two
+    generators seeded alike emit the same draws, which would tie the size of a
+    price move to the orders that arrive with it.
+    """
+    seed: int
     price: int = 10_000
     sigma_ticks: float = 1.0
-    rng: random.Random = field(default_factory=lambda: random.Random(0))
+    rng: random.Random = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self.rng = random.Random(f"fair value {self.seed}")
 
     def step(self) -> int:
         self.price += round(self.rng.gauss(0.0, self.sigma_ticks))
@@ -67,16 +85,19 @@ class FlowParams:
     cancel_rate: float = 0.06       # per resting noise order, per step
     informed_frac: float = 0.35     # share of market orders that are informed
     informed_edge: int = 1          # ticks of mispricing an informed trader needs
-    # Both tuned by measuring TRACKING, not by taste. Over 6,000 steps, mid-vs-fair
-    # standard deviation: 15.73 ticks with no informed flow, 10.87 at edge=2,
-    # 9.29 at edge=1, and back up to 11.29 at informed_frac=0.50 -- too much
-    # informed flow thins the book faster than the makers replace it. 0.35/1 is
-    # the measured floor, and it leaves a 31/69 informed/uninformed fill mix.
+    # Both tuned by measuring TRACKING, not by taste. Mid-vs-fair standard
+    # deviation, mean of 40 seeds of 6,000 steps: 6.1 ticks at informed_frac=0,
+    # 5.5 at edge=2, 5.4 as set here, and 5.2 at informed_frac=0.50. The first
+    # tuning called 0.35/1 the floor. It is not one: more informed flow tracks
+    # slightly better still. It leaves a 28/72 informed/uninformed fill mix.
     depth_scale: float = 3.0        # mean distance of a new limit from the touch
     maker_pull: float = 0.20        # how far a maker corrects the mid toward its own view
     maker_noise: float = 4.0        # ticks of error in a maker's view of fair value
     max_size: int = 8
     seed: int = 0
+    walk_limit: int | None = None   # ticks past the touch a market order will
+                                    # pay; None is any price (see `_send`)
+    value_sigma: float = 1.0        # ticks the fair value moves per step
 
 
 class Flow:
@@ -180,6 +201,23 @@ class Flow:
             return Side.ASK
         return None
 
+    def _send(self, side: Side, qty: int, informed: bool) -> list:
+        """Send one market order. By default it pays any price, so on a thin book
+        it reaches quotes far from the touch. With `walk_limit` set, an informed
+        trader stops at fair value, anyone else that many ticks past the touch,
+        and the rest of the order is cancelled."""
+        owner = INFORMED_OWNER if informed else TAKER_OWNER
+        if self.p.walk_limit is None:
+            return self.book.market(side, qty, owner=owner)[1]
+        touch = self.book.best(side.opposite)
+        if touch is None:
+            return []
+        reach = self.p.walk_limit if side is Side.BID else -self.p.walk_limit
+        price = self.fair.price if informed else touch + reach
+        oid, trades = self.book.limit(side, price, qty, owner=owner)
+        self.book.cancel(oid)
+        return trades
+
     def _markets(self, n: int) -> list:
         trades = []
         for _ in range(n):
@@ -190,8 +228,7 @@ class Flow:
             if side is None:
                 side = Side.BID if self.rng.random() < 0.5 else Side.ASK
             qty = self.rng.randint(1, self.p.max_size)
-            owner = INFORMED_OWNER if informed else TAKER_OWNER
-            _, t = self.book.market(side, qty, owner=owner)
+            t = self._send(side, qty, informed)
             if t:
                 filled = sum(x.qty for x in t)
                 if informed:
