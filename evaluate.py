@@ -14,7 +14,8 @@ realised P&L marked at a final value `V` is
     total = SUM s_i * (V - p_i)
 
 Insert the mid at fill time `m_i` and the value a short horizon later
-`v_i = v(t_i + h)`, and the sum telescopes:
+`v_i = v(t_i + h)`, and the sum telescopes. The mid is the one just BEFORE the
+order that made the trade. After it, the trade itself has moved the mid.
 
     total = SUM s_i * (m_i - p_i)      <- SPREAD CAPTURE
           + SUM s_i * (v_i - m_i)      <- ADVERSE SELECTION
@@ -48,18 +49,70 @@ than trust one number.
 
 THE ANALYST SEES FAIR VALUE. THE AGENT DOES NOT. This module reads `FairValue`
 deliberately -- measuring adverse selection requires knowing what the value did
-after the fill. `agent.py` has no access to it and a test enforces that.
+after the fill. `agent.py` has no access to it and a test enforces that. The same
+goes for who was on the other side of a trade, which `Tape` writes down.
+
+WHO THE COST COMES FROM is worth the second split, because it is not only the
+informed traders. A noise maker holds a noisy view of fair value, so when its new
+quote crosses ours it knows something as well. `adverse_informed` and
+`adverse_makers` are the parts of the adverse term that each of them caused.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from agent import MarketMaker
+from agent import MM_OWNER, MarketMaker
 from book import Book, Side
-from flow import FairValue, Flow, FlowParams
+from flow import (INFORMED_OWNER, MAKER_OWNER, TAKER_OWNER, FairValue, Flow,
+                  FlowParams)
 
 DEFAULT_HORIZON = 40
+
+
+@dataclass(slots=True)
+class Fill:
+    """One of the agent's trades, as the exchange saw it."""
+    t: int            # the step it happened in
+    signed: int       # units: positive bought, negative sold
+    price: int
+    mid: float        # just before the order that made the trade
+    other: int        # owner id of whoever was on the other side
+    took: bool        # our own quote crossed the book and took this
+
+
+class Tape(Book):
+    """A book that keeps a record of the agent's trades.
+
+    THE MID HAS TO BE READ BEFORE THE ORDER IS MATCHED. The first version took
+    it from the end of the following step, when the trade had already moved it.
+    A maker quoting 4 ticks out was shown earning about half of that, and the
+    missing part was netted out of its adverse selection.
+
+    It is the mid of the whole book, our own quotes included.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.t = 0
+        self.fills: list[Fill] = []
+        self._last_mid = 0.0
+
+    def _match(self, taker) -> list:
+        mid = self.mid
+        if mid is None:                # one side is empty: use the last known mid
+            mid = self._last_mid
+        self._last_mid = mid
+        trades = super()._match(taker)
+        for tr in trades:
+            resting = self._orders[tr.resting_id]
+            if MM_OWNER not in (resting.owner, taker.owner):
+                continue
+            took = taker.owner == MM_OWNER
+            ours, other = (taker, resting) if took else (resting, taker)
+            signed = tr.qty if ours.side is Side.BID else -tr.qty
+            self.fills.append(Fill(self.t, signed, tr.price, mid, other.owner, took))
+        return trades
 
 
 @dataclass
@@ -67,8 +120,8 @@ class RunResult:
     """One simulation, with everything the decomposition needs."""
     mm: MarketMaker
     v_path: list[int] = field(default_factory=list)      # latent fair value
-    mid_path: list[float] = field(default_factory=list)  # observed mid
     inventory_path: list[int] = field(default_factory=list)
+    fills: list[Fill] = field(default_factory=list)
 
     @property
     def steps(self) -> int:
@@ -77,20 +130,25 @@ class RunResult:
 
 def simulate(make_agent, seed: int = 11, steps: int = 6000, warmup: int = 400,
              flow_params: FlowParams | None = None) -> RunResult:
-    """Warm a book with noise flow, then run one agent against it."""
-    book = Book()
-    fair = FairValue(sigma_ticks=1.0)
-    flow = Flow(book, fair, flow_params or FlowParams(seed=seed))
+    """Warm a book with noise flow, then run one agent against it.
+
+    `seed` draws both the price path and the order flow. Two agents run on the
+    same seed face the same price path, so their results can be paired.
+    """
+    params = flow_params or FlowParams(seed=seed)
+    book = Tape()
+    fair = FairValue(seed, sigma_ticks=params.value_sigma)
+    flow = Flow(book, fair, params)
     for _ in range(warmup):
         flow.step()
 
     mm = make_agent(book)
-    res = RunResult(mm=mm)
+    res = RunResult(mm=mm, fills=book.fills)
     for t in range(steps):
+        book.t = t
         mm.step(t, steps)
         flow.step()
         res.v_path.append(fair.price)
-        res.mid_path.append(book.mid if book.mid is not None else fair.price)
         res.inventory_path.append(mm.inventory)
     mm._collect_fills()
     return res
@@ -108,18 +166,21 @@ def decompose(res: RunResult, horizon: int = DEFAULT_HORIZON) -> dict:
 
     V = float(v[-1])
     spread = adverse = inventory = 0.0
-    volume = 0
+    volume = informed = 0
+    hit_by = dict.fromkeys((TAKER_OWNER, MAKER_OWNER, INFORMED_OWNER), 0.0)
 
-    for (t, side, px, qty) in res.mm.fills:
-        s = qty if side is Side.BID else -qty
-        t = min(t, len(v) - 1)
-        m = res.mid_path[t]
-        v_h = float(v[min(t + horizon, len(v) - 1)])
+    for f in res.fills:
+        v_h = float(v[min(f.t + horizon, len(v) - 1)])
+        moved = f.signed * (v_h - f.mid)
 
-        spread += s * (m - px)
-        adverse += s * (v_h - m)
-        inventory += s * (V - v_h)
-        volume += qty
+        spread += f.signed * (f.mid - f.price)
+        adverse += moved
+        inventory += f.signed * (V - v_h)
+        volume += abs(f.signed)
+        if f.other == INFORMED_OWNER:
+            informed += abs(f.signed)
+        if not f.took:                       # they came to our quote
+            hit_by[f.other] += moved
 
     total = spread + adverse + inventory
     return {
@@ -127,12 +188,15 @@ def decompose(res: RunResult, horizon: int = DEFAULT_HORIZON) -> dict:
         "spread": spread,
         "adverse": adverse,
         "inventory": inventory,
-        "fills": len(res.mm.fills),
+        "fills": len(res.fills),
         "volume": volume,
         "spread_per_unit": spread / volume if volume else 0.0,
         "adverse_per_unit": adverse / volume if volume else 0.0,
+        "adverse_informed": hit_by[INFORMED_OWNER],
+        "adverse_makers": hit_by[MAKER_OWNER],
+        "informed_share": informed / volume if volume else 0.0,
         "horizon": horizon,
-        "final_inventory": res.mm.inventory,
+        "final_inventory": sum(f.signed for f in res.fills),
     }
 
 
@@ -179,11 +243,11 @@ def main():
         "A-S, gamma=1.0": lambda b: AvellanedaStoikov(b, gamma=1.0),
     }
     for label, make in runs.items():
-        res = simulate(make)
-        report(label, res)
+        for seed in (11, 12):               # one path can make any maker look good
+            report(f"{label}, seed {seed}", simulate(make, seed=seed))
 
     print("\n" + "=" * 64)
-    print("HORIZON SENSITIVITY -- naive, half-spread 2")
+    print("HORIZON SENSITIVITY -- naive, half-spread 2, seed 11")
     print("The total is fixed. Where the boundary between adverse selection and")
     print("inventory falls is a measurement choice, so it is shown, not hidden.")
     res = simulate(runs["naive, half-spread 2"])

@@ -5,7 +5,7 @@ THE TEST THAT MATTERS is `test_gamma_controls_inventory_variance`. Avellaneda-
 Stoikov predicts that raising risk aversion tightens inventory control, and that
 is a *falsifiable* statement about this implementation. If inventory variance
 does not fall as gamma rises, what is in `agent.py` is a spread rule wearing the
-model's name. Measured here: 49.4 at gamma=0.001 down to 10.5 at gamma=3.
+model's name. Measured here: 79.7 at gamma=0.001 down to 7.7 at gamma=3.
 
 Everything else is accounting and sign conventions -- unglamorous, and the place
 where a market-making P&L quietly books the spread twice.
@@ -25,7 +25,7 @@ from flow import FairValue, Flow, FlowParams
 
 def _run(make, seed=11, steps=4000, warm=400):
     b = Book()
-    fv = FairValue(sigma_ticks=1.0)
+    fv = FairValue(seed, sigma_ticks=1.0)
     f = Flow(b, fv, FlowParams(seed=seed))
     for _ in range(warm):
         f.step()
@@ -155,7 +155,7 @@ def test_the_ledger_reconciles_to_the_book():
     from passing vacuously.
     """
     b = _TapeBook()
-    fv = FairValue(sigma_ticks=1.0)
+    fv = FairValue(11, sigma_ticks=1.0)
     f = Flow(b, fv, FlowParams(seed=11))
     for _ in range(400):
         f.step()

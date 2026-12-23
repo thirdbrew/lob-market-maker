@@ -32,8 +32,9 @@ from flow import (INFORMED_OWNER, MAKER_OWNER, TAKER_OWNER, FairValue, Flow,
 
 def _run(steps=4000, warmup=400, **kw):
     b = Book()
-    fv = FairValue(sigma_ticks=1.0)
-    f = Flow(b, fv, FlowParams(**kw))
+    p = FlowParams(**kw)
+    fv = FairValue(p.seed, sigma_ticks=1.0)
+    f = Flow(b, fv, p)
     errs = []
     for i in range(steps):
         f.step()
@@ -53,7 +54,7 @@ def _adverse_drift(informed_frac, seed, steps=6000, horizon=40):
     from agent import NaiveMM
 
     b = Book()
-    fv = FairValue(sigma_ticks=1.0)
+    fv = FairValue(seed, sigma_ticks=1.0)
     f = Flow(b, fv, FlowParams(seed=seed, informed_frac=informed_frac))
     for _ in range(400):
         f.step()
@@ -87,16 +88,16 @@ def test_informed_flow_creates_adverse_selection():
     it bought just before the value fell, or sold just before it rose. That is
     what informed flow *is*, and it scales cleanly with how much of it there is:
 
-        informed_frac   drift per fill
-             0.00            1.49
-             0.15            2.88
-             0.35            4.76
-             0.60           10.77
+        informed_frac   drift per fill   (mean of 40 price paths)
+             0.00            1.2
+             0.15            3.0
+             0.35            5.5
+             0.60            8.5
 
     If this collapses, `evaluate.py`'s three-way decomposition has an empty term.
     """
-    low = st.mean([_adverse_drift(0.0, s) for s in (1, 2, 3)])
-    high = st.mean([_adverse_drift(0.6, s) for s in (1, 2, 3)])
+    low = st.mean([_adverse_drift(0.0, s) for s in range(1, 11)])
+    high = st.mean([_adverse_drift(0.6, s) for s in range(1, 11)])
     assert high > low * 3.0, (
         f"informed flow must materially increase adverse selection: "
         f"{low:.2f} at frac=0 vs {high:.2f} at frac=0.6. If these are close there "
@@ -107,7 +108,7 @@ def test_informed_flow_creates_adverse_selection():
 def test_informed_traders_take_the_mispriced_side():
     """An informed buyer appears only when the ask is BELOW fair value."""
     b = Book()
-    fv = FairValue(price=10_000, sigma_ticks=0.0)
+    fv = FairValue(seed=2, price=10_000, sigma_ticks=0.0)
     f = Flow(b, fv, FlowParams(seed=2, informed_edge=2))
 
     b.limit(Side.ASK, 9_990, 50, owner=MAKER_OWNER)   # ask 10 ticks too cheap
@@ -123,11 +124,62 @@ def test_informed_traders_take_the_mispriced_side():
 
 def test_no_informed_trade_when_the_quote_is_fair():
     b = Book()
-    fv = FairValue(price=10_000, sigma_ticks=0.0)
+    fv = FairValue(seed=3, price=10_000, sigma_ticks=0.0)
     f = Flow(b, fv, FlowParams(seed=3, informed_edge=2))
     b.limit(Side.BID, 9_999, 20, owner=MAKER_OWNER)
     b.limit(Side.ASK, 10_001, 20, owner=MAKER_OWNER)
     assert f._informed_side() is None, "a fair quote must not be picked off"
+
+
+# ------------------------------------------------------------- the random seeds
+
+def test_fair_value_refuses_to_run_without_a_seed():
+    """A silent default is how every run ended up on one price path."""
+    with pytest.raises(TypeError):
+        FairValue()
+
+
+def test_price_and_order_flow_do_not_share_a_random_stream():
+    """Both are built from the same seed number, and two generators seeded alike
+    emit the same draws. Then the size of a price move would be tied to the
+    orders that arrive with it."""
+    fv = FairValue(seed=11)
+    f = Flow(Book(), fv, FlowParams(seed=11))
+    price = [fv.rng.random() for _ in range(5)]
+    orders = [f.rng.random() for _ in range(5)]
+    assert price != orders
+
+
+# ------------------------------------------------------------- price limits
+
+BOTH_WAYS = pytest.mark.parametrize("side, away", [(Side.BID, 1), (Side.ASK, -1)])
+
+
+def _reach(side, away, informed, **kw):
+    """How far from 100 an order of 8 trades, on a book with two units each at 1,
+    4 and 6 ticks out and nothing more until 20. Fair value is 5 ticks out."""
+    b = Book()
+    for ticks, qty in ((1, 2), (4, 2), (6, 2), (20, 50)):
+        b.limit(side.opposite, 100 + away * ticks, qty, owner=MAKER_OWNER)
+    f = Flow(b, FairValue(seed=1, price=100 + away * 5), FlowParams(**kw))
+    trades = f._send(side, 8, informed)
+    assert b.best(side) is None, "the unfilled rest is cancelled, not left resting"
+    return [away * (t.price - 100) for t in trades]
+
+
+@BOTH_WAYS
+def test_a_market_order_pays_any_price_by_default(side, away):
+    assert _reach(side, away, informed=False) == [1, 4, 6, 20]
+
+
+@BOTH_WAYS
+def test_walk_limit_stops_an_uninformed_order_near_the_touch(side, away):
+    assert _reach(side, away, informed=False, walk_limit=5) == [1, 4, 6]
+
+
+@BOTH_WAYS
+def test_walk_limit_stops_an_informed_order_at_fair_value(side, away):
+    assert _reach(side, away, informed=True, walk_limit=5) == [1, 4]
 
 
 # --------------------------------------------------------- the regression test
