@@ -25,7 +25,23 @@ is -k.
 That measurement is also a TEST OF THE FLOW. If log-intensity is not close to
 linear in distance, this simulator does not satisfy the assumption A-S is derived
 under, and the closed form is being applied outside its own model. The R^2 is
-reported for exactly that reason rather than quietly discarded.
+reported for exactly that reason rather than quietly discarded. So is the decay
+between each pair of distances, because a shape that is not exponential at all
+can still score 0.91 (see `local_decay`).
+
+TWO SETS OF PATHS. Every seed draws its own price path and its own order flow. k
+is fitted and naive's quote is picked on `TUNE_SEEDS`. The frontier and the leads
+are measured on `SEEDS`, which played no part in either.
+
+ONLY NAIVE'S WIDTH IS PICKED FOR P&L. A-S gets its width from the formula, out of
+a k that is fitted to how often quotes fill. That is the question here: can the
+formula stand in for the picking? `controls.py` lets A-S pick its width as well.
+
+INVENTORY RISK IS THE SIZE OF THE POSITION, as a root mean square over the run.
+It used to be the standard deviation around the run's own mean, which says that a
+maker sitting on 30 units all day carries no risk. The naive maker sits on its
+positions and A-S at a high gamma does not, so that measure flattered naive. The
+count of wins is reported by both.
 
 WHAT THIS STILL DOES NOT PROVE. The flow and both agents were written by the same
 person. A frontier drawn here describes these assumptions, not any real market.
@@ -39,35 +55,63 @@ import json
 import math
 import os
 import statistics as st
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from multiprocessing import Pool
 
 from agent import AvellanedaStoikov, NaiveMM
 from evaluate import decompose, simulate
+from flow import FlowParams
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "reports")
 
-SEEDS = (11, 12, 13, 14)
+TUNE_SEEDS = tuple(range(1, 101))       # to fit k and to pick naive's quote
+SEEDS = tuple(range(1001, 1201))        # to measure everything that is reported
 STEPS = 6000
+
+GAMMAS = (0.003, 0.01, 0.03, 0.1, 0.3, 1.0, 3.0)
+HALF_SPREADS = (1, 2, 3, 4, 6, 8, 12)
+
+
+# ------------------------------------------------------------------------- runs
+def rms(xs) -> float:
+    return math.sqrt(sum(x * x for x in xs) / len(xs))
+
+
+def run_one(job) -> dict:
+    """One simulation. Top-level, so that a worker process can import it."""
+    cls, kw, seed, steps, flow = job
+    res = simulate(lambda b: cls(b, **kw), seed=seed, steps=steps,
+                   flow_params=FlowParams(seed=seed, **flow))
+    path = res.inventory_path
+    return decompose(res) | {"inv_rms": rms(path), "inv_sd": st.pstdev(path)}
+
+
+def run_all(agents, seeds, steps=STEPS, flow=None) -> list[list[dict]]:
+    """Every agent on every seed, one process per core. A list of runs per agent."""
+    jobs = [(cls, kw, s, steps, flow or {}) for cls, kw in agents for s in seeds]
+    with Pool() as pool:
+        runs = pool.map(run_one, jobs, chunksize=4)
+    n = len(seeds)
+    return [runs[i:i + n] for i in range(0, len(runs), n)]
+
+
+def standard_error(xs) -> float:
+    return st.stdev(xs) / math.sqrt(len(xs)) if len(xs) > 1 else float("nan")
 
 
 # ------------------------------------------------------------------ calibration
-def calibrate_k(distances=(1, 2, 3, 4, 6, 8), seeds=(21, 22, 23),
-                steps=3000) -> dict:
+def calibrate_k(distances=(1, 2, 3, 4, 6, 8), seeds=TUNE_SEEDS,
+                steps=3000, flow=None) -> dict:
     """Measure the decay rate of fill intensity in distance from the mid.
 
     Quote symmetrically at `delta` ticks, count filled units per step, and
     regress log(intensity) on delta by ordinary least squares. Slope = -k.
     """
-    rows = []
-    for d in distances:
-        rates = []
-        for s in seeds:
-            res = simulate(lambda b, d=d: NaiveMM(b, half_spread=d),
-                           seed=s, steps=steps)
-            units = sum(q for (_t, _side, _px, q) in res.mm.fills)
-            rates.append(units / steps)
-        rows.append((d, st.mean(rates)))
+    runs = run_all([(NaiveMM, {"half_spread": d}) for d in distances],
+                   seeds, steps, flow)
+    rows = [(d, st.mean(r["volume"] / steps for r in rs))
+            for d, rs in zip(distances, runs)]
 
     out = fit_exponential(rows)
     out["rows"] = rows
@@ -103,55 +147,108 @@ def fit_exponential(rows) -> dict:
     return {"k": -slope, "A": math.exp(intercept), "r2": r2, "usable": n}
 
 
+def local_decay(rows) -> list[float]:
+    """The decay rate between each pair of neighbouring distances. An exponential
+    has the same rate everywhere, and that is what R^2 does not show."""
+    pts = [(d, r) for d, r in rows if r > 0]
+    return [math.log(r0 / r1) / (d1 - d0)
+            for (d0, r0), (d1, r1) in zip(pts, pts[1:])]
+
+
 # --------------------------------------------------------------------- frontier
 @dataclass
 class Point:
     label: str
     param: float
-    inv_sd: float
+    inv_rms: float
     pnl: float
     spread: float
     adverse: float
     inventory: float
     fills: float
+    adverse_informed: float = 0.0   # the part informed traders caused
+    adverse_makers: float = 0.0     # the part noise makers crossing us caused
+    informed: float = 0.0           # share of units traded with informed traders
+    inv_sd: float = 0.0             # the old measure of risk, around the run's mean
+    pnl_se: float = 0.0
+    pnls: list = field(default_factory=list, repr=False)    # one per path
 
 
-def _measure(label, param, make, seeds=SEEDS, steps=STEPS) -> Point:
-    sds, pnls, sp, ad, iv, fl = [], [], [], [], [], []
-    for s in seeds:
-        res = simulate(make, seed=s, steps=steps)
-        d = decompose(res)
-        sds.append(st.pstdev(res.inventory_path))
-        pnls.append(d["total"])
-        sp.append(d["spread"])
-        ad.append(d["adverse"])
-        iv.append(d["inventory"])
-        fl.append(d["fills"])
-    return Point(label, param, st.mean(sds), st.mean(pnls), st.mean(sp),
-                 st.mean(ad), st.mean(iv), st.mean(fl))
+def point(label, param, runs) -> Point:
+    def mean(key):
+        return st.mean(r[key] for r in runs)
+
+    pnls = [r["total"] for r in runs]
+    units = sum(r["volume"] for r in runs)
+    informed = sum(r["informed_share"] * r["volume"] for r in runs)
+    return Point(label, param, mean("inv_rms"), mean("total"), mean("spread"),
+                 mean("adverse"), mean("inventory"), mean("fills"),
+                 mean("adverse_informed"), mean("adverse_makers"),
+                 informed=informed / units if units else 0.0, inv_sd=mean("inv_sd"),
+                 pnl_se=standard_error(pnls), pnls=pnls)
 
 
-def sweep(k: float) -> list[Point]:
-    pts = []
-    for g in (0.003, 0.01, 0.03, 0.1, 0.3, 1.0, 3.0):
-        pts.append(_measure("A-S", g,
-                            lambda b, g=g: AvellanedaStoikov(b, gamma=g, k=k)))
-    for hs in (1, 2, 3, 4, 6, 8, 12):
-        pts.append(_measure("naive", hs, lambda b, hs=hs: NaiveMM(b, half_spread=hs)))
-    return pts
+def sweep(k, seeds, flow=None, a_s=AvellanedaStoikov) -> list[Point]:
+    """Both families over their risk knobs. `k` is one number, or one per gamma."""
+    ks = k if isinstance(k, dict) else dict.fromkeys(GAMMAS, k)
+    configs = ([("A-S", g, a_s, {"gamma": g, "k": ks[g]}) for g in GAMMAS]
+               + [("naive", h, NaiveMM, {"half_spread": h}) for h in HALF_SPREADS])
+    runs = run_all([(cls, kw) for _, _, cls, kw in configs], seeds, flow=flow)
+    return [point(label, param, rs)
+            for (label, param, _, _), rs in zip(configs, runs)]
+
+
+def compare(k, tune=TUNE_SEEDS, test=SEEDS, flow=None, a_s=AvellanedaStoikov):
+    """Pick naive's quotes on `tune`, score them on `test`. Returns the points on
+    `tune`, the points on `test`, and naive's lead at each A-S risk level."""
+    if set(tune) & set(test):
+        raise ValueError("a path that helped pick the quote cannot score it")
+    picked = sweep(k, tune, flow, a_s)
+    points = sweep(k, test, flow, a_s)
+    return picked, points, held_out_leads(picked, points)
 
 
 def dominates(a: list[Point], b: list[Point]) -> dict:
-    """At each of b's risk levels, is a's best P&L at no more risk higher?"""
+    """At each of b's risk levels, is a's best P&L at no more risk higher?
+
+    a's best is picked on the same paths that score it, which flatters a. So this
+    only backs up the count that goes against the headline; naive's own count
+    comes from `held_out_leads`."""
     wins = 0
     checked = 0
     for pb in b:
-        cands = [p for p in a if p.inv_sd <= pb.inv_sd]
+        cands = [p for p in a if p.inv_rms <= pb.inv_rms]
         if not cands:
             continue
         checked += 1
         wins += max(c.pnl for c in cands) > pb.pnl
     return {"checked": checked, "wins": wins}
+
+
+def held_out_leads(tune: list[Point], test: list[Point],
+                   risk: str = "inv_rms") -> list[dict]:
+    """At each A-S risk level, how far ahead is naive's best quote?
+
+    The best of seven quotes always looks good on the paths that chose it. So the
+    quote is picked on `tune` -- the most P&L at no more inventory risk than A-S
+    -- and its lead is measured on `test`, path by path.
+    """
+    scored = {(p.label, p.param): p for p in test}
+    rows = []
+    for a in (p for p in tune if p.label == "A-S"):
+        row = {"gamma": a.param, "half_spread": None, "lead": None, "se": None,
+               "paths_ahead": None}
+        safe = [p for p in tune if p.label == "naive"
+                and getattr(p, risk) <= getattr(a, risk)]
+        if safe:
+            pick = max(safe, key=lambda p: p.pnl).param
+            diff = [n - s for n, s in zip(scored["naive", pick].pnls,
+                                          scored["A-S", a.param].pnls)]
+            row |= {"half_spread": pick, "lead": st.mean(diff),
+                    "se": standard_error(diff),
+                    "paths_ahead": sum(d > 0 for d in diff)}
+        rows.append(row)
+    return rows
 
 
 def main():
@@ -166,42 +263,74 @@ def main():
     print(f"\n  fitted lambda(d) = {cal.get('A', float('nan')):.3f} * "
           f"exp(-{cal['k']:.3f} * d)")
     print(f"  k = {cal['k']:.3f}   R^2 = {cal['r2']:.3f}   (was guessed at 1.5)")
+    cal["local_decay"] = local_decay(cal["rows"])
+    print("  decay between neighbouring distances: "
+          + "  ".join(f"{x:.2f}" for x in cal["local_decay"]))
     if cal["r2"] < 0.90:
         print("  ** R^2 below 0.90: this flow does not cleanly satisfy the")
         print("     exponential-arrival assumption A-S is derived under. The")
         print("     closed form is being applied outside its own model, and that")
         print("     belongs in the write-up, not in a footnote.")
     else:
-        print("  ** The exponential-arrival assumption holds well enough to use.")
+        print("  ** The exponential-arrival assumption is close enough to use, and")
+        print("     only that: an exact one would decay at one rate throughout.")
 
     k = cal["k"]
     print("\n\nFRONTIER -- each family swept over its own risk knob")
     print("=" * 68)
-    pts = sweep(k)
-    print(f"  {'agent':>7}{'param':>8}{'inv sd':>9}{'P&L':>10}"
-          f"{'spread':>10}{'adverse':>10}{'invent':>10}{'fills':>7}")
+    picked, pts, leads = compare(k)
+    print(f"  mean over {len(SEEDS)} price paths. 'informed' and 'makers' are what those")
+    print("  two cost it; the rest of 'adverse' is random orders and its own crossings")
+    print(f"  {'agent':>7}{'param':>7}{'inv rms':>9}{'P&L':>9}{'+/-':>6}"
+          f"{'spread':>8}{'adverse':>9}{'informed':>10}{'makers':>8}"
+          f"{'invent':>8}{'fills':>7}{'inf units':>11}")
     for p in pts:
-        print(f"  {p.label:>7}{p.param:>8g}{p.inv_sd:>9.1f}{p.pnl:>10.0f}"
-              f"{p.spread:>10.0f}{p.adverse:>10.0f}{p.inventory:>10.0f}"
-              f"{p.fills:>7.0f}")
+        print(f"  {p.label:>7}{p.param:>7g}{p.inv_rms:>9.1f}{p.pnl:>9.0f}"
+              f"{p.pnl_se:>6.0f}{p.spread:>8.0f}{p.adverse:>9.0f}"
+              f"{p.adverse_informed:>10.0f}{p.adverse_makers:>8.0f}"
+              f"{p.inventory:>8.0f}{p.fills:>7.0f}{p.informed:>11.0%}")
 
-    a_s = [p for p in pts if p.label == "A-S"]
-    naive = [p for p in pts if p.label == "naive"]
-    d1 = dominates(a_s, naive)
-    d2 = dominates(naive, a_s)
-    print(f"\n  A-S beats naive at matched-or-lower risk: "
-          f"{d1['wins']}/{d1['checked']} of naive's risk levels")
-    print(f"  naive beats A-S at matched-or-lower risk: "
-          f"{d2['wins']}/{d2['checked']} of A-S's risk levels")
+    print(f"\n  naive's quote at each A-S risk level, picked on "
+          f"{len(TUNE_SEEDS)} other paths:")
+    print_leads(leads, len(SEEDS))
+    d2 = wins(leads)
+    by_sd = wins(held_out_leads(picked, pts, "inv_sd"))
+    d1 = dominates([p for p in pts if p.label == "A-S"],
+                   [p for p in pts if p.label == "naive"])
+    print(f"  naive beats A-S at {d2['wins']} of A-S's {d2['levels']} risk levels, "
+          f"and {d2['levels'] - d2['checked']} cannot be compared")
+    print(f"  with risk as a standard deviation: {by_sd['wins']} of {by_sd['levels']}, "
+          f"and {by_sd['levels'] - by_sd['checked']} cannot be compared")
+    print(f"  A-S beats naive at {d1['wins']}/{d1['checked']} of naive's risk levels")
 
     with open(os.path.join(OUT, "frontier.json"), "w", encoding="utf-8") as fh:
         json.dump({"calibration": {kk: vv for kk, vv in cal.items() if kk != "rows"},
                    "calibration_rows": cal["rows"],
-                   "points": [p.__dict__ for p in pts],
+                   "points": [{kk: vv for kk, vv in p.__dict__.items()
+                               if kk != "pnls"} for p in pts],
                    "as_beats_naive": d1, "naive_beats_as": d2,
-                   "seeds": list(SEEDS), "steps": STEPS}, fh, indent=2)
+                   "naive_beats_as_by_sd": by_sd, "leads": leads,
+                   "tune_seeds": f"{TUNE_SEEDS[0]}-{TUNE_SEEDS[-1]}",
+                   "seeds": f"{SEEDS[0]}-{SEEDS[-1]}", "steps": STEPS}, fh, indent=2)
     print(f"\n  wrote reports/frontier.json")
     return cal, pts
+
+
+def wins(leads: list[dict]) -> dict:
+    """At how many A-S risk levels is naive ahead, and how many can be compared?"""
+    known = [r["lead"] for r in leads if r["lead"] is not None]
+    return {"levels": len(leads), "checked": len(known),
+            "wins": sum(x > 0 for x in known)}
+
+
+def print_leads(leads: list[dict], paths: int) -> None:
+    for r in leads:
+        if r["lead"] is None:
+            print(f"    gamma {r['gamma']:<6g} no naive quote carries that little risk")
+        else:
+            print(f"    gamma {r['gamma']:<6g} half-spread {r['half_spread']:<3g} leads by "
+                  f"{r['lead']:>6.0f} +/- {r['se']:<4.0f} ahead on "
+                  f"{r['paths_ahead']}/{paths} paths")
 
 
 if __name__ == "__main__":

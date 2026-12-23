@@ -1,5 +1,6 @@
 """
-plot_frontier -- two panels: the calibration, and the risk/return frontier.
+plot_frontier -- three figures: the calibration, the risk/return frontier, and
+where adverse selection comes from.
 
 Palette is the same validated categorical pair used elsewhere: slot 1 blue
 #2a78d6, slot 2 orange #eb6834, on the light surface #fcfcfb. Checked with the
@@ -62,89 +63,114 @@ def fig_calibration(cal, rows):
     ax.plot(fit_x, fit_y, color=S2, linewidth=2.0, linestyle="--", zorder=2,
             label="fitted exponential")
 
-    _style(ax, "Fill intensity decays exponentially, as the model assumes",
+    _style(ax, "Fill intensity falls with distance, but not at one steady rate",
            "Quote distance from mid (ticks)", "log fill intensity (units/step)")
-    ax.text(0.985, 0.93,
-            f"$\\lambda(d) = {cal['A']:.3f}\\,e^{{-{cal['k']:.3f}d}}$\n"
-            f"k = {cal['k']:.3f},  $R^2$ = {cal['r2']:.3f}\n"
-            f"(k was guessed at 1.5)",
-            transform=ax.transAxes, color=INK_2, fontsize=9,
-            va="top", ha="right", linespacing=1.6)
-    leg = ax.legend(loc="lower left", frameon=False, fontsize=9)
-    for t in leg.get_texts():
-        t.set_color(INK_2)
+    decay = cal["local_decay"]
+    _note(ax, 0.985, 0.96,
+          f"$\\lambda(d) = {cal['A']:.3f}\\,e^{{-{cal['k']:.3f}d}}$\n"
+          f"k = {cal['k']:.3f},  $R^2$ = {cal['r2']:.3f}   (k was guessed at 1.5)\n"
+          f"Measured decay per tick: {decay[0]:.2f} from {xs[0]} to {xs[1]},\n"
+          f"{decay[-1]:.2f} from {xs[-2]} to {xs[-1]}", va="top", ha="right")
+    _legend(ax, "lower left")
     _save(fig, "fig1_calibration.png")
 
 
-def fig_frontier(points):
-    a_s = sorted([p for p in points if p["label"] == "A-S"], key=lambda p: p["inv_sd"])
-    nv = sorted([p for p in points if p["label"] == "naive"], key=lambda p: p["inv_sd"])
+# Where each point's label goes, in points from its marker: right/left, up/down.
+# Hand-placed, because several points sit almost on top of each other.
+FRONTIER_LABELS = {("A-S", 0.003): (16, 7), ("A-S", 0.01): (-14, 7),
+                   ("A-S", 0.03): (-13, -12), ("A-S", 0.1): (-15, -3),
+                   ("A-S", 0.3): (15, -5), ("A-S", 1.0): (10, -11),
+                   ("A-S", 3.0): (12, -3), ("naive", 2): (10, 5),
+                   ("naive", 3): (9, 7), ("naive", 4): (9, 7),
+                   ("naive", 6): (10, 7), ("naive", 8): (0, 9),
+                   ("naive", 12): (-12, 5)}
+ADVERSE_LABELS = {("A-S", 0.003): (-22, -4), ("A-S", 0.01): (-19, 4),
+                  ("A-S", 0.03): (0, 10), ("A-S", 0.1): (13, 6),
+                  ("A-S", 0.3): (0, -16), ("A-S", 1.0): (0, -16),
+                  ("A-S", 3.0): (0, 10), ("naive", 2): (0, -16),
+                  ("naive", 3): (-10, -9), ("naive", 4): (-9, -10),
+                  ("naive", 6): (8, 9), ("naive", 8): (0, 9),
+                  ("naive", 12): (-8, 9)}
 
-    fig, ax = plt.subplots(figsize=(8.0, 4.8))
-    ax.axhline(0.0, color=MUTED, linewidth=1.2, zorder=1)
 
-    # The x-axis is CLIPPED to where the two families actually overlap. Naive
-    # half-spread=1 sits at (99.2, -10,625), and stretching the axis to reach it
-    # compressed every point that matters into the left third. It is named in
-    # the caption instead of drawn. Labels alternate above/below because at the
-    # default single offset the 17-28 band was an unreadable pile.
-    XMAX = 32.0
-
-    for pts, colour, name, base_dy in ((a_s, S1, "Avellaneda-Stoikov", 11),
-                                       (nv, S2, "Naive fixed spread", -17)):
-        shown = [p for p in pts if p["inv_sd"] <= XMAX]
-        ax.plot([p["inv_sd"] for p in shown], [p["pnl"] for p in shown],
-                "-o", color=colour, linewidth=2.0, markersize=7,
+def _draw(ax, points, x, y, labels, bars=None):
+    """Both families on one pair of axes. Naive half-spread=1 is left out: it
+    loses several times more than anything else, and stretching the
+    axes to reach it squeezes every point that matters into a corner. The note on
+    each figure says where it is."""
+    for label, colour, name in (("A-S", S1, "Avellaneda-Stoikov"),
+                                ("naive", S2, "Naive fixed spread")):
+        pts = sorted((p for p in points
+                      if p["label"] == label and (label, p["param"]) in labels),
+                     key=lambda p: p["param"])
+        xs, ys = [p[x] for p in pts], [p[y] for p in pts]
+        if bars:
+            ax.errorbar(xs, ys, yerr=[2 * p[bars] for p in pts], fmt="none",
+                        ecolor=colour, elinewidth=1.2, alpha=0.55, zorder=2)
+        ax.plot(xs, ys, "-o", color=colour, linewidth=2.0, markersize=7,
                 markeredgecolor=SURFACE, markeredgewidth=1.5, zorder=3, label=name)
-        for i, p in enumerate(shown):
-            dy = base_dy if i % 2 == 0 else base_dy + (13 if base_dy > 0 else -13)
-            ax.annotate(f"{p['param']:g}", (p["inv_sd"], p["pnl"]),
-                        textcoords="offset points", xytext=(0, dy),
-                        ha="center", fontsize=7.5, color=colour, zorder=4,
-                        bbox=dict(facecolor=SURFACE, edgecolor="none", pad=0.6))
+        for p in pts:
+            ax.annotate(f"{p['param']:g}", (p[x], p[y]),
+                        textcoords="offset points", xytext=labels[label, p["param"]],
+                        ha="center", fontsize=7.5, color=INK_2, zorder=4)
 
-    _style(ax, "The naive fixed spread dominates the closed form",
-           "Inventory risk  (sd of position)", "P&L over 6,000 steps")
-    ax.set_xlim(0, XMAX)
-    ax.margins(y=0.18)
-    ax.text(0.985, 0.05,
-            "Labels are each family's own risk knob: $\\gamma$ for A-S,\n"
-            "half-spread for naive. Naive wins at 7 of 7 of A-S's\n"
-            "risk levels. Naive half-spread=1 is off-chart right,\n"
-            "at inventory sd 99 and P&L $-$10,625.",
-            transform=ax.transAxes, color=INK_2, fontsize=9,
-            va="bottom", ha="right", linespacing=1.5)
-    leg = ax.legend(loc="upper right", frameon=False, fontsize=9)
+
+def _note(ax, x, y, text, va, ha):
+    ax.text(x, y, text, transform=ax.transAxes, color=INK_2, fontsize=9, va=va,
+            ha=ha, linespacing=1.5, zorder=5,
+            bbox=dict(facecolor=SURFACE, edgecolor="none", pad=3))
+
+
+def _legend(ax, loc):
+    leg = ax.legend(loc=loc, frameon=False, fontsize=9)
     for t in leg.get_texts():
         t.set_color(INK_2)
+
+
+def _naive(points, half_spread):
+    return next(p for p in points
+                if p["label"] == "naive" and p["param"] == half_spread)
+
+
+def fig_frontier(points, wins, paths):      # wins: on quotes picked elsewhere
+    fig, ax = plt.subplots(figsize=(8.0, 4.8))
+    ax.axhline(0.0, color=MUTED, linewidth=1.2, zorder=1)
+    _draw(ax, points, "inv_rms", "pnl", FRONTIER_LABELS, bars="pnl_se")
+    _style(ax, "A wide fixed spread beats the calibrated closed form",
+           "Inventory risk  (typical position, root mean square)", "P&L over 6,000 steps")
+    ax.set_xlim(0, None)
+    ax.margins(y=0.14)
+    off = _naive(points, 1)
+    _note(ax, 0.985, 0.04,
+          f"Mean of {paths} price paths, bars are $\\pm$2 standard errors.\n"
+          "Labels: $\\gamma$ for A-S, half-spread for naive.\n"
+          f"Naive wins at {wins['wins']} of A-S's {wins['levels']} risk levels, and "
+          f"{wins['levels'] - wins['checked']} can't be compared.\n"
+          f"Naive half-spread 1 is off the chart: risk {off['inv_rms']:.0f}, "
+          f"P&L $-${-off['pnl']:,.0f}.", va="bottom", ha="right")
+    _legend(ax, "upper right")
     _save(fig, "fig2_frontier.png")
 
 
-def fig_adverse(points):
-    """Why naive wins: it quotes far enough out to stop being picked off."""
-    a_s = sorted([p for p in points if p["label"] == "A-S"], key=lambda p: p["fills"])
-    nv = sorted([p for p in points if p["label"] == "naive"], key=lambda p: p["fills"])
-
-    fig, ax = plt.subplots(figsize=(7.4, 4.2))
+def fig_adverse(points, leads):
+    """What the width buys: fewer trades, and less lost on each of them."""
+    fig, ax = plt.subplots(figsize=(8.0, 4.6))
     ax.axhline(0.0, color=MUTED, linewidth=1.2, zorder=1)
-    ax.plot([p["fills"] for p in a_s], [p["adverse"] for p in a_s], "-o",
-            color=S1, linewidth=2.0, markersize=7, markeredgecolor=SURFACE,
-            markeredgewidth=1.5, zorder=3, label="Avellaneda-Stoikov")
-    ax.plot([p["fills"] for p in nv], [p["adverse"] for p in nv], "-o",
-            color=S2, linewidth=2.0, markersize=7, markeredgecolor=SURFACE,
-            markeredgewidth=1.5, zorder=3, label="Naive fixed spread")
-
-    _style(ax, "Adverse selection is the whole story",
+    _draw(ax, points, "fills", "adverse", ADVERSE_LABELS)
+    _style(ax, "Quoting wide is what avoids adverse selection",
            "Fills over 6,000 steps", "Adverse selection (P&L units)")
-    ax.text(0.02, 0.06,
-            "Quoting wide enough to trade ~40 times instead of ~400\n"
-            "removes adverse selection entirely. A-S cannot get there:\n"
-            "its spread is pinned by the closed form.",
-            transform=ax.transAxes, color=INK_2, fontsize=9,
-            va="bottom", ha="left", linespacing=1.5)
-    leg = ax.legend(loc="lower right", frameon=False, fontsize=9)
-    for t in leg.get_texts():
-        t.set_color(INK_2)
+    ax.margins(y=0.16)
+    off = _naive(points, 1)
+    a_s = [p["fills"] for p in points if p["label"] == "A-S"]
+    picked = sorted({r["half_spread"] for r in leads if r["lead"] is not None})
+    won = [_naive(points, h)["fills"] for h in picked]
+    _note(ax, 0.985, 0.80,
+          f"The naive quotes that win ({', '.join(map(str, picked))}) trade {min(won):.0f} to\n"
+          f"{max(won):.0f} times a run. The closed form quotes closer to\n"
+          f"the touch, so it trades {min(a_s):.0f} to {max(a_s):,.0f} times.\n"
+          f"Naive half-spread 1 is off the chart, at {off['fills']:,.0f} fills\n"
+          f"and $-${-off['adverse']:,.0f}.", va="top", ha="right")
+    _legend(ax, "lower left")
     _save(fig, "fig3_adverse_selection.png")
 
 
@@ -152,9 +178,10 @@ def main():
     with open(os.path.join(OUT, "frontier.json"), encoding="utf-8") as fh:
         data = json.load(fh)
     print("figures:")
+    first, last = map(int, data["seeds"].split("-"))
     fig_calibration(data["calibration"], data["calibration_rows"])
-    fig_frontier(data["points"])
-    fig_adverse(data["points"])
+    fig_frontier(data["points"], data["naive_beats_as"], last - first + 1)
+    fig_adverse(data["points"], data["leads"])
 
 
 if __name__ == "__main__":
