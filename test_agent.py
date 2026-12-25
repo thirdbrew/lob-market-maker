@@ -318,3 +318,7 @@ def test_sigma_survives_a_liquidity_gap():
         f"liquidity event must not dominate the volatility estimate -- that is "
         f"the feedback loop that ran this simulator away.")
     assert gapped < mm.SIGMA_CAP, "sigma should not need the cap to stay sane"
+
+    for i in range(200):                       # past the point where the window is full
+        mm._mids.append(10_000 + (i * i) % 7)
+        assert mm.sigma == mm._estimate_sigma(), "a remembered sigma outlived its window"
