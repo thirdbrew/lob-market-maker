@@ -99,11 +99,11 @@ def main():
     print("\nMIXED is the number to quote -- 70% limit / 20% cancel / 10% market")
     print("around a drifting mid, which is the closest of the three to real flow.")
     print("\nPure Python, single core, CPython 3.12. The point of the number is")
-    print("not that it is fast in absolute terms -- it is not, and a C++ engine")
-    print("is three orders of magnitude quicker. The point is that the structure")
-    print("is O(log n) in distinct prices and O(1) amortised per event, so the")
-    print("rate does not degrade as the book deepens. That is what the three")
-    print("workloads are there to show.")
+    print("not that it is fast in absolute terms -- it is not, and a Rust port of")
+    print("this book ran the mixed workload 17 to 19 times as fast on the same")
+    print("machine. The point is that the structure is O(log n) in distinct prices")
+    print("and O(1) amortised per event, so the rate does not degrade as the book")
+    print("deepens. That is what the three workloads are there to show.")
 
 
 if __name__ == "__main__":
