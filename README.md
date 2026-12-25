@@ -160,8 +160,8 @@ pip install -r requirements.txt
 python -m pytest -q          # 98 tests
 python bench_book.py         # throughput
 python evaluate.py           # the decomposition + horizon sensitivity
-python frontier.py           # calibrate k, sweep both families  (~15 min on 8 cores)
-python controls.py           # the six controls  (~70 min on 8 cores)
+python frontier.py           # calibrate k, sweep both families  (~2 min on 18 cores)
+python controls.py           # the six controls  (~8 min on 18 cores)
 python plot_frontier.py      # figures
 ```
 

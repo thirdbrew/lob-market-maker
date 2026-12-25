@@ -77,6 +77,7 @@ class MarketMaker:
         self.fills: list[tuple[int, Side, int, int]] = []     # step, side, px, qty
         self.taker_volume = 0                                 # units our quotes took
         self._mids: deque = deque(maxlen=vol_window)
+        self._sigma: tuple[deque, float] | None = None        # the window, its sigma
         self.step_idx = 0
 
     # -------------------------------------------------------------- estimation
@@ -114,7 +115,15 @@ class MarketMaker:
         run away.
 
         Never the true sigma -- the agent cannot see FairValue.
+
+        A quote reads this twice, for the skew and for the width, so the answer
+        is kept until the window changes.
         """
+        if self._sigma is None or self._sigma[0] != self._mids:
+            self._sigma = self._mids.copy(), self._estimate_sigma()
+        return self._sigma[1]
+
+    def _estimate_sigma(self) -> float:
         if len(self._mids) < 20:
             return 1.0
         d = [self._mids[i + 1] - self._mids[i] for i in range(len(self._mids) - 1)]
